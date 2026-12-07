@@ -68,17 +68,26 @@ type RadarBaseline struct {
 	Chanspec string     `json:"chanspec,omitempty"` // chanspec at calibration time (e.g. "0x100d")
 }
 
+type RadarTarget struct {
+	MAC      string         `json:"mac"`
+	Label    string         `json:"label,omitempty"`
+	Iface    string         `json:"iface,omitempty"` // "" or "auto" (follow across wl0/wl0.1/wl1/wl1.1), or preferred BSS/radio
+	Baseline *RadarBaseline `json:"baseline,omitempty"`
+}
+
 type RadarConfig struct {
 	Enabled      bool           `json:"enabled"`
-	Iface        string         `json:"iface"`         // "wl0" (Netlink 28) or "wl1" (Netlink 23)
-	TargetMAC    string         `json:"target_mac"`    // stationary target STA MAC
-	IntervalMs   int            `json:"interval_ms"`   // default 200 (5 Hz)
-	MicroThresh  float64        `json:"micro_thresh"`  // calibrated empty-room micro hold threshold (default 3.5)
-	MotionThresh float64        `json:"motion_thresh"` // calibrated empty-room motion entry threshold (default 12.0)
-	ConfirmSec   int            `json:"confirm_sec"`   // leaky-bucket confirmation seconds (default 2)
-	HoldSec      int            `json:"hold_sec"`      // occupancy hold seconds (default 30)
-	WebhookURL   string         `json:"webhook_url"`   // optional HTTP POST webhook on state transition
-	Baseline     *RadarBaseline `json:"baseline,omitempty"`
+	Iface        string         `json:"iface"`                 // legacy / primary radio ("auto"|"wl0"|"wl1")
+	TargetMAC    string         `json:"target_mac"`            // legacy / synced with Targets[0].MAC
+	Targets      []RadarTarget  `json:"targets,omitempty"`     // multi-device targets across all wireless interfaces
+	FusionMode   string         `json:"fusion_mode,omitempty"` // "consensus" | "max" | "weighted"
+	IntervalMs   int            `json:"interval_ms"`           // default 200 (5 Hz)
+	MicroThresh  float64        `json:"micro_thresh"`          // calibrated empty-room micro hold threshold (default 3.5)
+	MotionThresh float64        `json:"motion_thresh"`         // calibrated empty-room motion entry threshold (default 12.0)
+	ConfirmSec   int            `json:"confirm_sec"`           // leaky-bucket confirmation seconds (default 2)
+	HoldSec      int            `json:"hold_sec"`              // occupancy hold seconds (default 30)
+	WebhookURL   string         `json:"webhook_url"`           // optional HTTP POST webhook on state transition
+	Baseline     *RadarBaseline `json:"baseline,omitempty"`    // legacy / synced with Targets[0].Baseline
 }
 
 type StaMonTarget struct {
@@ -145,7 +154,9 @@ func defaultPanelConfig() PanelConfig {
 		},
 		Radar: RadarConfig{
 			Enabled:      false,
-			Iface:        "wl0",
+			Iface:        "auto",
+			Targets:      []RadarTarget{},
+			FusionMode:   "consensus",
 			IntervalMs:   200,
 			MicroThresh:  3.5,
 			MotionThresh: 12.0,
@@ -227,27 +238,8 @@ func (s *Server) loadConfig() {
 				}
 			}
 			cfg.TLSRedirect = loaded.TLSRedirect
-			if loaded.Radar.Iface != "" || loaded.Radar.TargetMAC != "" || loaded.Radar.MicroThresh > 0 {
-				rc := loaded.Radar
-				if rc.Iface != "wl0" && rc.Iface != "wl1" {
-					rc.Iface = "wl0"
-				}
-				if rc.IntervalMs < 100 || rc.IntervalMs > 2000 {
-					rc.IntervalMs = 200
-				}
-				if rc.MicroThresh <= 0 {
-					rc.MicroThresh = 3.5
-				}
-				if rc.MotionThresh <= rc.MicroThresh {
-					rc.MotionThresh = rc.MicroThresh * 2.0
-				}
-				if rc.ConfirmSec < 1 || rc.ConfirmSec > 15 {
-					rc.ConfirmSec = 2
-				}
-				if rc.HoldSec < 5 || rc.HoldSec > 600 {
-					rc.HoldSec = 30
-				}
-				cfg.Radar = rc
+			if loaded.Radar.Iface != "" || loaded.Radar.TargetMAC != "" || len(loaded.Radar.Targets) > 0 || loaded.Radar.MicroThresh > 0 {
+				cfg.Radar = normalizeRadarConfig(loaded.Radar)
 			}
 			if loaded.StaMon.Band != "" || len(loaded.StaMon.Targets) > 0 || loaded.StaMon.RSSIThresh < 0 || loaded.StaMon.Enabled {
 				sm := loaded.StaMon
@@ -299,6 +291,17 @@ func (s *Server) getConfig() PanelConfig {
 	if s.cfg.Radar.Baseline != nil {
 		b := *s.cfg.Radar.Baseline
 		cp.Radar.Baseline = &b
+	}
+	if len(s.cfg.Radar.Targets) > 0 {
+		rt := make([]RadarTarget, len(s.cfg.Radar.Targets))
+		for i, t := range s.cfg.Radar.Targets {
+			rt[i] = t
+			if t.Baseline != nil {
+				b := *t.Baseline
+				rt[i].Baseline = &b
+			}
+		}
+		cp.Radar.Targets = rt
 	}
 	if len(s.cfg.StaMon.Targets) > 0 {
 		tg := make([]StaMonTarget, len(s.cfg.StaMon.Targets))

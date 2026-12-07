@@ -675,6 +675,9 @@ func (s *Server) runMQTTSession(conn *mqttConn, cfg MQTTConfig) error {
 			if err := s.publishMQTTRadarState(conn, cfg); err != nil {
 				return err
 			}
+			if err := s.publishMQTTSleepState(conn, cfg); err != nil {
+				return err
+			}
 			if err := s.publishMQTTStaMonStates(conn, cfg); err != nil {
 				return err
 			}
@@ -715,6 +718,9 @@ func (s *Server) publishMQTTFullSync(conn *mqttConn, cfg MQTTConfig) error {
 		return err
 	}
 	if err := s.publishMQTTRadarState(conn, cfg); err != nil {
+		return err
+	}
+	if err := s.publishMQTTSleepState(conn, cfg); err != nil {
 		return err
 	}
 	if err := s.publishMQTTStaMonStates(conn, cfg); err != nil {
@@ -769,6 +775,7 @@ func (s *Server) publishMQTTDiscovery(conn *mqttConn, cfg MQTTConfig) error {
 	availTopic := cfg.TopicPrefix + "/availability"
 	teleTopic := cfg.TopicPrefix + "/telemetry"
 	radarTopic := cfg.TopicPrefix + "/radar/state"
+	sleepTopic := cfg.TopicPrefix + "/radar/sleep"
 	ctrlTopic := cfg.TopicPrefix + "/control/state"
 	dp := cfg.DiscoveryPrefix
 
@@ -828,6 +835,41 @@ func (s *Server) publishMQTTDiscovery(conn *mqttConn, cfg MQTTConfig) error {
 		}
 		if item.icon != "" {
 			m["icon"] = item.icon
+		}
+		if err := pubDisc("sensor", item.id, m); err != nil {
+			return err
+		}
+	}
+
+	// 1b. Route A Actigraphy Sleep Rhythm Sensors
+	for _, item := range []struct {
+		id, name, tmpl, unit, cls, scls, icon string
+		attrs                                 bool
+	}{
+		{"csi_sleep_score", "昨夜睡眠评分", "{{ value_json.score if value_json.available else none }}", "分", "", "measurement", "mdi:sleep", true},
+		{"csi_sleep_duration", "昨夜睡眠时长", "{{ value_json.tst_hours if value_json.available else none }}", "h", "duration", "measurement", "mdi:clock-outline", false},
+		{"csi_sleep_deep_pct", "深静卧占比", "{{ value_json.deep_pct if value_json.available else none }}", "%", "", "measurement", "mdi:bed-clock", false},
+		{"csi_sleep_turns", "夜间翻身次数", "{{ value_json.turns if value_json.available else none }}", "次", "", "measurement", "mdi:sync", false},
+		{"csi_sleep_onset", "入睡时间", "{{ value_json.onset if value_json.available else none }}", "", "", "", "mdi:weather-night", false},
+		{"csi_sleep_wakeup", "起床时间", "{{ value_json.wakeup if value_json.available else none }}", "", "", "", "mdi:weather-sunset-up", false},
+	} {
+		m := map[string]any{
+			"name":           item.name,
+			"state_topic":    sleepTopic,
+			"value_template": item.tmpl,
+			"icon":           item.icon,
+		}
+		if item.unit != "" {
+			m["unit_of_measurement"] = item.unit
+		}
+		if item.cls != "" {
+			m["device_class"] = item.cls
+		}
+		if item.scls != "" {
+			m["state_class"] = item.scls
+		}
+		if item.attrs {
+			m["json_attributes_topic"] = sleepTopic
 		}
 		if err := pubDisc("sensor", item.id, m); err != nil {
 			return err
@@ -1052,25 +1094,47 @@ func (s *Server) publishMQTTRadarState(conn *mqttConn, cfg MQTTConfig) error {
 	if s.radar == nil {
 		return nil
 	}
-	rcfg := s.getConfig().Radar
+	rcfg := normalizeRadarConfig(s.getConfig().Radar)
 	re := s.radar
+	now := time.Now()
 	re.mu.Lock()
+	targets, activeTargets, _ := s.snapshotRadarTargetsLocked(rcfg, now)
+	targetScores := make(map[string]float64, len(targets))
+	for _, t := range targets {
+		if t.Online && t.Armed {
+			targetScores[t.MAC] = t.Score
+		}
+	}
 	payload := map[string]any{
-		"ts":         time.Now().Unix(),
-		"enabled":    rcfg.Enabled,
-		"occupied":   re.occupied,
-		"state":      re.state,
-		"score":      re.score,
-		"phase_mad":  re.phaseMAD,
-		"rssi0":      re.rssi0,
-		"rssi1":      re.rssi1,
-		"chanspec":   fmt.Sprintf("0x%04x", re.chanspec),
-		"frames":     re.frames,
-		"iface":      rcfg.Iface,
-		"target_mac": rcfg.TargetMAC,
+		"ts":             now.Unix(),
+		"enabled":        rcfg.Enabled,
+		"occupied":       re.occupied,
+		"state":          re.state,
+		"score":          re.score,
+		"phase_mad":      re.phaseMAD,
+		"rssi0":          re.rssi0,
+		"rssi1":          re.rssi1,
+		"chanspec":       fmt.Sprintf("0x%04x", re.chanspec),
+		"frames":         re.frames,
+		"iface":          rcfg.Iface,
+		"target_mac":     rcfg.TargetMAC,
+		"fusion_mode":    rcfg.FusionMode,
+		"active_targets": activeTargets,
+		"total_targets":  len(rcfg.Targets),
+		"target_scores":  targetScores,
 	}
 	re.mu.Unlock()
 	return s.mqttPubJSON(conn, cfg.TopicPrefix+"/radar/state", payload, true)
+}
+
+func (s *Server) publishMQTTSleepState(conn *mqttConn, cfg MQTTConfig) error {
+	if s.radar == nil {
+		return nil
+	}
+	sum := s.computeSleepSummary(time.Now())
+	// Publish compact summary (omit full stage array to keep MQTT payload small)
+	sum.Stages = nil
+	return s.mqttPubJSON(conn, cfg.TopicPrefix+"/radar/sleep", sum, true)
 }
 
 func (s *Server) publishMQTTStaMonStates(conn *mqttConn, cfg MQTTConfig) error {
@@ -1174,9 +1238,9 @@ func (s *Server) handleMQTTIncoming(conn *mqttConn, cfg MQTTConfig, msg mqttMsg)
 		if upper != "ON" && upper != "OFF" && upper != "1" && upper != "0" && upper != "TRUE" && upper != "FALSE" {
 			return
 		}
-		pcfg := s.getConfig()
-		if want && !reMAC.MatchString(pcfg.Radar.TargetMAC) {
-			log.Printf("mqtt: cannot enable radar without target_mac")
+		rcfg := normalizeRadarConfig(s.getConfig().Radar)
+		if want && len(rcfg.Targets) == 0 {
+			log.Printf("mqtt: cannot enable radar without any target MAC")
 			_ = s.publishMQTTControlState(conn, cfg)
 			return
 		}
@@ -1193,8 +1257,8 @@ func (s *Server) handleMQTTIncoming(conn *mqttConn, cfg MQTTConfig, msg mqttMsg)
 		if s.radar == nil {
 			return
 		}
-		pcfg := s.getConfig().Radar
-		if !pcfg.Enabled || !reMAC.MatchString(pcfg.TargetMAC) {
+		pcfg := normalizeRadarConfig(s.getConfig().Radar)
+		if !pcfg.Enabled || len(pcfg.Targets) == 0 {
 			return
 		}
 		s.radar.mu.Lock()
@@ -1202,7 +1266,10 @@ func (s *Server) handleMQTTIncoming(conn *mqttConn, cfg MQTTConfig, msg mqttMsg)
 			s.radar.calActive = true
 			s.radar.calStart = time.Now()
 			s.radar.calDur = 30 * time.Second
-			s.radar.calFeats = nil
+			s.radar.calTargetMAC = ""
+			for _, st := range s.radar.targets {
+				st.calFeats = nil
+			}
 			s.radar.calLastMsg = "Home Assistant 触发 30 秒空房底噪标定，请保持房间静止…"
 		}
 		s.radar.mu.Unlock()

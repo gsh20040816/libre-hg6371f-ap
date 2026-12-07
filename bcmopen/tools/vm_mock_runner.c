@@ -1783,7 +1783,7 @@ static const test_case_t TESTS[] = {
     { "wl phy_tempsense",          "wl", { "-i", "wl1", "phy_tempsense", NULL }, 1 },
     { "wl assoc_rssi_th -75",      "wl", { "-i", "wl1", "assoc_rssi_th", "-75", NULL }, 1 },
     { "wl cur_etheraddr get",      "wl", { "-i", "wl1", "cur_etheraddr", NULL }, 1 },
-    { "wl cur_etheraddr set",      "wl", { "-i", "wl1", "cur_etheraddr", "98:ee:ca:15:57:48", NULL }, 1 },
+    { "wl cur_etheraddr set",      "wl", { "-i", "wl1", "cur_etheraddr", "aa:bb:cc:00:00:08", NULL }, 1 },
     { "wl country get",            "wl", { "-i", "wl1", "country", NULL }, 1 },
     { "wl country CN/947",         "wl", { "-i", "wl1", "country", "CN/947", NULL }, 1 },
     { "wl spect get",              "wl", { "-i", "wl1", "spect", NULL }, 1 },

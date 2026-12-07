@@ -23,10 +23,15 @@ type volatileRadarState struct {
 	OccUntilTs  int64         `json:"occ_until_ts,omitempty"`
 	OccPeak     float64       `json:"occ_peak,omitempty"`
 	LastEmptyTs int64         `json:"last_empty_ts,omitempty"`
-	MinBucketTs int64         `json:"min_bucket_ts,omitempty"`
-	MinPeak     float64       `json:"min_peak,omitempty"`
-	MinOccSec   int           `json:"min_occ_sec,omitempty"`
-	CalLastMsg  string        `json:"cal_last_msg,omitempty"`
+	MinBucketTs  int64         `json:"min_bucket_ts,omitempty"`
+	MinPeak      float64       `json:"min_peak,omitempty"`
+	MinOccSec    int           `json:"min_occ_sec,omitempty"`
+	MinSum       float64       `json:"min_sum,omitempty"`
+	MinCnt       int           `json:"min_cnt,omitempty"`
+	MinMicroSec  int           `json:"min_micro_sec,omitempty"`
+	MinActiveSec int           `json:"min_active_sec,omitempty"`
+	MinHomeMask  uint8         `json:"min_home_mask,omitempty"`
+	CalLastMsg   string        `json:"cal_last_msg,omitempty"`
 }
 
 type volatileStaMonState struct {
@@ -81,10 +86,15 @@ func (s *Server) saveVolatileStateTo(path string) {
 			Frames:      re.frames,
 			Occupied:    re.occupied,
 			OccPeak:     re.occPeak,
-			MinBucketTs: re.minBucketTs,
-			MinPeak:     re.minPeak,
-			MinOccSec:   re.minOccSec,
-			CalLastMsg:  re.calLastMsg,
+			MinBucketTs:  re.minBucketTs,
+			MinPeak:      re.minPeak,
+			MinOccSec:    re.minOccSec,
+			MinSum:       re.minSum,
+			MinCnt:       re.minCnt,
+			MinMicroSec:  re.minMicroSec,
+			MinActiveSec: re.minActiveSec,
+			MinHomeMask:  re.minHomeMask,
+			CalLastMsg:   re.calLastMsg,
 		}
 		if !re.occUntil.IsZero() {
 			st.Radar.OccUntilTs = re.occUntil.Unix()
@@ -212,6 +222,11 @@ func (s *Server) loadVolatileStateFrom(path string) {
 		re.minBucketTs = st.Radar.MinBucketTs
 		re.minPeak = st.Radar.MinPeak
 		re.minOccSec = st.Radar.MinOccSec
+		re.minSum = st.Radar.MinSum
+		re.minCnt = st.Radar.MinCnt
+		re.minMicroSec = st.Radar.MinMicroSec
+		re.minActiveSec = st.Radar.MinActiveSec
+		re.minHomeMask = st.Radar.MinHomeMask
 		re.calLastMsg = st.Radar.CalLastMsg
 		if st.Radar.Occupied && st.Radar.OccUntilTs > now.Unix() {
 			re.occupied = true

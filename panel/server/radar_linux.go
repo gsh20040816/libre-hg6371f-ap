@@ -5,7 +5,7 @@ package main
 import (
 	"fmt"
 	"log"
-	"os"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -14,57 +14,103 @@ func (s *Server) startCSIRadar() {
 	// Wait only for startup RF parameter application to finish (zero arbitrary boot sleep).
 	<-s.startupDone
 
-	wasWaiting := false
-	for {
-		cfg := s.getConfig().Radar
-		if !cfg.Enabled || !reMAC.MatchString(cfg.TargetMAC) {
-			wasWaiting = false
-			s.radar.mu.Lock()
-			prevIf, prevMac := s.radar.activeIface, s.radar.activeMAC
-			s.radar.activeIface = ""
-			s.radar.activeMAC = ""
-			s.radar.state = "empty"
-			s.radar.occupied = false
-			s.radar.lastEmptyAt = time.Time{}
-			s.radar.faultMsg = ""
-			s.radar.mu.Unlock()
-			if prevIf != "" {
-				s.disarmCSIMON(prevIf, prevMac)
+	// Run independent per-radio CSIMON workers so wl0 (wl0 + wl0.1, Netlink 28)
+	// and wl1 (wl1 + wl1.1, Netlink 23) can monitor multiple devices simultaneously.
+	go s.runRadioRadarLoop("wl0")
+	go s.runRadioRadarLoop("wl1")
+
+	// Housekeeping ticker: keep overall state and occupancy expiry accurate when targets are offline.
+	tk := time.NewTicker(2 * time.Second)
+	defer tk.Stop()
+	for range tk.C {
+		cfg := normalizeRadarConfig(s.getConfig().Radar)
+		re := s.radar
+		now := time.Now()
+		var wh map[string]any
+		expired := false
+
+		re.mu.Lock()
+		if !cfg.Enabled || len(cfg.Targets) == 0 {
+			re.state = "empty"
+			re.occupied = false
+			re.lastEmptyAt = time.Time{}
+			re.score = 0
+			re.mu.Unlock()
+			continue
+		}
+		anyArmed := false
+		anyFresh := false
+		for _, tc := range cfg.Targets {
+			st := re.targets[tc.MAC]
+			if st == nil {
+				continue
 			}
+			if st.armed {
+				anyArmed = true
+			}
+			if st.online && st.armed && !st.lastFrameAt.IsZero() && now.Sub(st.lastFrameAt) <= radarFreshWindow {
+				anyFresh = true
+			}
+		}
+		if !anyFresh {
+			wasOcc := re.occupied
+			reason := "目标终端离线"
+			if re.suspendCount["wl0"] > 0 || re.suspendCount["wl1"] > 0 {
+				reason = "射频重载暂停"
+			}
+			wh = re.expireOccupiedIfDueLocked(cfg, now, reason)
+			expired = wasOcc && !re.occupied
+			if !anyArmed {
+				// Check if all active radios had a DMA fault
+				if re.faultMsg != "" {
+					re.state = "dma_fault"
+				} else {
+					re.state = "waiting"
+				}
+			}
+		}
+		re.mu.Unlock()
+
+		if expired {
+			s.notifyMQTTRadarEvent()
+		}
+		if wh != nil && cfg.WebhookURL != "" {
+			go postRadarWebhook(cfg.WebhookURL, wh)
+		}
+	}
+}
+
+func (s *Server) runRadioRadarLoop(radio string) {
+	rs := s.radar.radios[radio]
+	wasWaiting := false
+
+	for {
+		cfg := normalizeRadarConfig(s.getConfig().Radar)
+		if !cfg.Enabled || len(cfg.Targets) == 0 {
+			wasWaiting = false
+			s.clearRadioTargets(radio)
 			select {
-			case <-s.radar.reloadCh:
+			case <-rs.reloadCh:
 			case <-time.After(10 * time.Second):
 			}
 			continue
 		}
 
-		// Never arm CSIMON while the interface is suspended for radio reload / power-off / shutdown.
-		if s.radar.isSuspended(cfg.Iface) {
+		// Never arm CSIMON while this radio is suspended for hostapd restart / power-off / shutdown.
+		if s.radar.isSuspended(radio) {
 			wasWaiting = true
-			s.radar.mu.Lock()
-			s.radar.state = "waiting"
-			wasOcc := s.radar.occupied
-			wh := s.radar.expireOccupiedIfDueLocked(cfg, time.Now(), "射频重载暂停")
-			expired := wasOcc && !s.radar.occupied
-			s.radar.mu.Unlock()
-			if expired {
-				s.notifyMQTTRadarEvent()
-			}
-			if wh != nil && cfg.WebhookURL != "" {
-				go postRadarWebhook(cfg.WebhookURL, wh)
-			}
+			s.clearRadioTargets(radio)
 			select {
-			case <-s.radar.reloadCh:
+			case <-rs.reloadCh:
 			case <-time.After(2 * time.Second):
 			}
 			continue
 		}
 
-		proto := s.detectCSIMONProto(cfg.Iface)
+		proto := s.detectCSIMONProto(radio)
 		if proto <= 0 {
-			log.Printf("csi-radar: %s CSIMON Netlink unavailable (proto=%d), retrying in 30s", cfg.Iface, proto)
 			select {
-			case <-s.radar.reloadCh:
+			case <-rs.reloadCh:
 			case <-time.After(30 * time.Second):
 			}
 			continue
@@ -72,28 +118,13 @@ func (s *Server) startCSIRadar() {
 
 		// CRITICAL: Never arm Broadcom CSIMON for an unassociated STA — wl.ko can hang
 		// if csimon is enabled while target MAC is absent from assoclist.
-		if !s.isSTAAssociated(cfg.Iface, cfg.TargetMAC) {
+		assoc := s.assocMapForRadio(radio)
+		wantMACs, bssByMAC := matchTargetsOnRadio(cfg, radio, assoc)
+		if len(wantMACs) == 0 {
 			wasWaiting = true
-			s.radar.mu.Lock()
-			prevIf, prevMac := s.radar.activeIface, s.radar.activeMAC
-			s.radar.activeIface = ""
-			s.radar.activeMAC = ""
-			s.radar.state = "waiting"
-			wasOcc := s.radar.occupied
-			wh := s.radar.expireOccupiedIfDueLocked(cfg, time.Now(), "目标终端离线")
-			expired := wasOcc && !s.radar.occupied
-			s.radar.mu.Unlock()
-			if expired {
-				s.notifyMQTTRadarEvent()
-			}
-			if wh != nil && cfg.WebhookURL != "" {
-				go postRadarWebhook(cfg.WebhookURL, wh)
-			}
-			if prevIf != "" {
-				s.disarmCSIMON(prevIf, prevMac)
-			}
+			s.clearRadioTargets(radio)
 			select {
-			case <-s.radar.reloadCh:
+			case <-rs.reloadCh:
 			case <-time.After(5 * time.Second):
 			}
 			continue
@@ -103,113 +134,185 @@ func (s *Server) startCSIRadar() {
 		if wasWaiting {
 			wasWaiting = false
 			time.Sleep(2 * time.Second)
-			if s.radar.isSuspended(cfg.Iface) || !s.isSTAAssociated(cfg.Iface, cfg.TargetMAC) {
+			if s.radar.isSuspended(radio) {
+				wasWaiting = true
+				continue
+			}
+			assoc = s.assocMapForRadio(radio)
+			wantMACs, bssByMAC = matchTargetsOnRadio(cfg, radio, assoc)
+			if len(wantMACs) == 0 {
 				wasWaiting = true
 				continue
 			}
 		}
 
-		if dmaFault := s.runRadarSession(cfg, proto); dmaFault {
+		if dmaFault := s.runRadioRadarSession(radio, cfg, proto, wantMACs, bssByMAC); dmaFault {
 			// Back off instead of repeatedly hammering armCSIMON on a wedged M2M DMA core.
 			select {
-			case <-s.radar.reloadCh:
+			case <-rs.reloadCh:
 			case <-time.After(60 * time.Second):
 			}
 		}
 	}
 }
 
-func (s *Server) runRadarSession(cfg RadarConfig, proto int) bool {
-	fd, err := syscall.Socket(syscall.AF_NETLINK, syscall.SOCK_RAW, proto)
+func (s *Server) clearRadioTargets(radio string) {
+	re := s.radar
+	rs := re.radios[radio]
+	re.mu.Lock()
+	var prevArmed []string
+	for m := range rs.armedMACs {
+		prevArmed = append(prevArmed, m)
+	}
+	rs.armedMACs = make(map[string]bool)
+	for _, ts := range re.targets {
+		if ts.radio == radio {
+			ts.armed = false
+			ts.online = false
+			ts.state = "waiting"
+		}
+	}
+	re.mu.Unlock()
+	if len(prevArmed) > 0 || s.isCSIMONActive(radio) {
+		s.disarmRadioCSIMON(radio, prevArmed)
+	}
+}
+
+func (s *Server) runRadioRadarSession(radio string, cfg RadarConfig, proto int, wantMACs []string, bssByMAC map[string]string) bool {
+	// Always set SOCK_CLOEXEC so background daemons spawned via rc-service/hostapd
+	// never inherit the Netlink fd across reloads.
+	fd, err := syscall.Socket(syscall.AF_NETLINK, syscall.SOCK_RAW|syscall.SOCK_CLOEXEC, proto)
 	if err != nil {
-		log.Printf("csi-radar: netlink socket proto=%d failed: %v", proto, err)
+		log.Printf("csi-radar: %s netlink socket proto=%d failed: %v", radio, proto, err)
 		time.Sleep(10 * time.Second)
 		return false
 	}
+	syscall.CloseOnExec(fd)
 	defer syscall.Close(fd)
 
 	_ = syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_RCVBUF, 512*1024)
+	// Pid: 0 lets the kernel auto-allocate a unique, unused Netlink port ID every time.
 	sa := &syscall.SockaddrNetlink{
 		Family: syscall.AF_NETLINK,
-		Pid:    uint32(os.Getpid()) ^ (uint32(proto) << 20),
+		Pid:    0,
 		Groups: 0xff,
 	}
 	if err := syscall.Bind(fd, sa); err != nil {
-		log.Printf("csi-radar: bind proto=%d failed: %v", proto, err)
+		log.Printf("csi-radar: %s bind proto=%d failed: %v", radio, proto, err)
 		time.Sleep(10 * time.Second)
 		return false
 	}
 	tv := syscall.Timeval{Sec: 1, Usec: 0}
 	_ = syscall.SetsockoptTimeval(fd, syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &tv)
 
+	re := s.radar
+	rs := re.radios[radio]
 	doneCh := make(chan struct{})
-	s.radar.mu.Lock()
-	if s.radar.suspendCount[cfg.Iface] > 0 {
-		s.radar.mu.Unlock()
+
+	re.mu.Lock()
+	if re.suspendCount[radio] > 0 {
+		re.mu.Unlock()
 		return false
 	}
-	prevIf, prevMac := s.radar.activeIface, s.radar.activeMAC
-	s.radar.activeIface = cfg.Iface
-	s.radar.activeMAC = cfg.TargetMAC
-	s.radar.sessionDone = doneCh
-	s.radar.netlinkProto = proto
-	s.radar.ringLen = 0
-	s.radar.ringIdx = 0
-	s.radar.evMotion = 0
-	s.radar.evMicro = 0
-	s.radar.lastEvalAt = time.Time{}
-	s.radar.state = "empty"
-	s.radar.faultMsg = ""
-	s.radar.mu.Unlock()
+	rs.sessionDone = doneCh
+	rs.netlinkProto = proto
+	rs.faultMsg = ""
+	rs.armedMACs = make(map[string]bool, len(wantMACs))
+	for _, mac := range wantMACs {
+		rs.armedMACs[mac] = true
+		ts := re.getOrCreateTargetLocked(mac)
+		ts.radio = radio
+		ts.bss = bssByMAC[mac]
+		ts.online = true
+		ts.armed = true
+		ts.ringLen = 0
+		ts.ringIdx = 0
+		ts.state = "empty"
+	}
+	if re.netlinkProto == 0 {
+		re.netlinkProto = proto
+	}
+	re.faultMsg = ""
+	re.mu.Unlock()
 
 	defer func() {
-		s.radar.mu.Lock()
-		if s.radar.sessionDone == doneCh {
-			s.radar.sessionDone = nil
+		re.mu.Lock()
+		if rs.sessionDone == doneCh {
+			rs.sessionDone = nil
 		}
-		if s.radar.activeIface == cfg.Iface {
-			s.radar.activeIface = ""
-			s.radar.activeMAC = ""
+		for _, mac := range wantMACs {
+			delete(rs.armedMACs, mac)
+			if ts := re.targets[mac]; ts != nil && ts.radio == radio {
+				ts.armed = false
+				ts.online = false
+				ts.state = "waiting"
+			}
 		}
-		s.radar.mu.Unlock()
+		re.mu.Unlock()
 		close(doneCh)
 	}()
 
-	if prevIf != "" && (prevIf != cfg.Iface || prevMac != cfg.TargetMAC) {
-		s.disarmCSIMON(prevIf, prevMac)
-	}
-	s.armCSIMON(cfg.Iface, cfg.TargetMAC, cfg.IntervalMs)
-	defer s.disarmCSIMON(cfg.Iface, cfg.TargetMAC)
-	log.Printf("csi-radar: armed %s target=%s interval=%dms proto=%d", cfg.Iface, cfg.TargetMAC, cfg.IntervalMs, proto)
+	s.armRadioCSIMON(radio, wantMACs, cfg.IntervalMs)
+	defer s.disarmRadioCSIMON(radio, wantMACs)
 
-	baseStats := s.readCSIMONStats(cfg.Iface)
+	var desc []string
+	for _, mac := range wantMACs {
+		desc = append(desc, fmt.Sprintf("%s@%s", mac, bssByMAC[mac]))
+	}
+	log.Printf("csi-radar: armed %s targets=[%s] interval=%dms proto=%d", radio, strings.Join(desc, ","), cfg.IntervalMs, proto)
+
+	baseStats := s.readCSIMONStats(radio)
 	buf := make([]byte, 8192)
 	idleTicks := 0
+	lastReconcile := time.Now()
 
 	for {
-		if s.radar.isSuspended(cfg.Iface) {
+		if re.isSuspended(radio) {
 			return false
 		}
 		select {
-		case <-s.radar.reloadCh:
+		case <-rs.reloadCh:
 			return false
 		default:
+		}
+
+		// Periodically reconcile associated targets on this radio (handles joins/leaves on wl0/wl0.1/wl1/wl1.1).
+		if time.Since(lastReconcile) >= 5*time.Second {
+			lastReconcile = time.Now()
+			curCfg := normalizeRadarConfig(s.getConfig().Radar)
+			if !curCfg.Enabled || curCfg.IntervalMs != cfg.IntervalMs {
+				return false
+			}
+			curAssoc := s.assocMapForRadio(radio)
+			curWant, curBSS := matchTargetsOnRadio(curCfg, radio, curAssoc)
+			if !sameStringSlice(curWant, wantMACs) {
+				log.Printf("csi-radar: %s target set changed (%v -> %v), re-arming", radio, wantMACs, curWant)
+				return false
+			}
+			re.mu.Lock()
+			for mac, bss := range curBSS {
+				if ts := re.targets[mac]; ts != nil {
+					ts.bss = bss
+				}
+			}
+			re.mu.Unlock()
 		}
 
 		n, _, err := syscall.Recvfrom(fd, buf, 0)
 		if err != nil {
 			if err == syscall.EAGAIN || err == syscall.EWOULDBLOCK || err == syscall.EINTR {
-				if s.radar.isSuspended(cfg.Iface) {
+				if re.isSuspended(radio) {
 					return false
 				}
 				idleTicks++
-				// If no frames for 5s, check if STA disconnected or M2M DMA stalled.
 				if idleTicks >= 5 {
-					if !s.isSTAAssociated(cfg.Iface, cfg.TargetMAC) {
-						log.Printf("csi-radar: target %s left %s, disarming", cfg.TargetMAC, cfg.Iface)
+					curAssoc := s.assocMapForRadio(radio)
+					curWant, _ := matchTargetsOnRadio(cfg, radio, curAssoc)
+					if !sameStringSlice(curWant, wantMACs) {
+						log.Printf("csi-radar: %s targets changed during idle (%v -> %v), disarming", radio, wantMACs, curWant)
 						return false
 					}
-					curStats := s.readCSIMONStats(cfg.Iface)
+					curStats := s.readCSIMONStats(radio)
 					var dDDR, dFail uint64
 					if curStats.ddrCnt >= baseStats.ddrCnt {
 						dDDR = curStats.ddrCnt - baseStats.ddrCnt
@@ -218,31 +321,29 @@ func (s *Server) runRadarSession(cfg RadarConfig, proto int) bool {
 						dFail = curStats.ddrFailCnt - baseStats.ddrFailCnt
 					}
 					if dDDR == 0 && dFail >= 15 {
-						msg := fmt.Sprintf("%s 硬件 M2M DMA 搬运失败（+%d 帧未写入 DDR），已自动撤防保护；请重启 AP 或切换另一频段", cfg.Iface, dFail)
-						log.Printf("csi-radar: %s M2M DMA stall detected (xfer_to_ddr=0, fail=+%d), disarming", cfg.Iface, dFail)
-						s.radar.mu.Lock()
-						s.radar.state = "dma_fault"
-						s.radar.occupied = false
-						s.radar.lastEmptyAt = time.Time{}
-						s.radar.faultMsg = msg
-						s.radar.mu.Unlock()
+						msg := fmt.Sprintf("%s 硬件 M2M DMA 搬运失败（+%d 帧未写入 DDR），已自动撤防保护；请重启 AP 或切换另一频段", radio, dFail)
+						log.Printf("csi-radar: %s M2M DMA stall detected (xfer_to_ddr=0, fail=+%d), disarming", radio, dFail)
+						re.mu.Lock()
+						rs.faultMsg = msg
+						re.faultMsg = msg
+						re.mu.Unlock()
 						return true
 					}
 					if idleTicks >= 15 {
 						idleTicks = 0
-						s.armCSIMON(cfg.Iface, cfg.TargetMAC, cfg.IntervalMs)
-						baseStats = s.readCSIMONStats(cfg.Iface)
+						s.armRadioCSIMON(radio, wantMACs, cfg.IntervalMs)
+						baseStats = s.readCSIMONStats(radio)
 					}
 				}
 				continue
 			}
-			log.Printf("csi-radar: recv error: %v", err)
+			log.Printf("csi-radar: %s recv error: %v", radio, err)
 			time.Sleep(2 * time.Second)
 			return false
 		}
 		idleTicks = 0
 		if n > 16 {
-			s.ingestCSIPayload(buf[16:n])
+			s.ingestCSIPayloadForRadio(radio, buf[16:n])
 		}
 	}
 }

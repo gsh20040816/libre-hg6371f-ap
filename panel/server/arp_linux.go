@@ -195,22 +195,24 @@ func (s *Server) parseDHCPPayload(p []byte) {
 //   - mDNS / LLMNR (UDP 5353/5355): Ethernet src MAC -> src IPv4 + .local / LLMNR Hostname
 func (s *Server) startARPSnooper() {
 	proto := htons(0x0003) // ETH_P_ALL
-	fd, err := syscall.Socket(syscall.AF_PACKET, syscall.SOCK_RAW, proto)
+	fd, err := syscall.Socket(syscall.AF_PACKET, syscall.SOCK_RAW|syscall.SOCK_CLOEXEC, proto)
 	if err != nil {
 		return
 	}
-	defer syscall.Close(fd)
+	syscall.CloseOnExec(fd)
 
 	// Attach BPF filter BEFORE binding; if kernel rejects it, fall back to ARP-only socket.
 	if err := attachControlBPF(fd); err != nil {
 		log.Printf("snooper: BPF attach failed (%v), falling back to ARP-only", err)
 		_ = syscall.Close(fd)
 		proto = htons(0x0806)
-		fd, err = syscall.Socket(syscall.AF_PACKET, syscall.SOCK_RAW, proto)
+		fd, err = syscall.Socket(syscall.AF_PACKET, syscall.SOCK_RAW|syscall.SOCK_CLOEXEC, proto)
 		if err != nil {
 			return
 		}
+		syscall.CloseOnExec(fd)
 	}
+	defer syscall.Close(fd)
 
 	sa := &syscall.SockaddrLinklayer{
 		Protocol: uint16(proto),

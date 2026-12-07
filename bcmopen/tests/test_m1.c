@@ -198,16 +198,16 @@ static void test_wl_helpers(void) {
 
     /* MAC parse & format */
     uint8_t mac[6] = {0};
-    CHECK(bcm_wl_parse_mac("98:ee:ca:15:57:48", mac) == 0, "parse lower MAC");
-    CHECK(mac[0] == 0x98 && mac[1] == 0xee && mac[5] == 0x48, "parse MAC bytes");
+    CHECK(bcm_wl_parse_mac("aa:bb:cc:00:00:08", mac) == 0, "parse lower MAC");
+    CHECK(mac[0] == 0xaa && mac[1] == 0xbb && mac[5] == 0x08, "parse MAC bytes");
     char mstr[18] = {0};
     bcm_wl_format_mac(mac, mstr, 0);
-    CHECK(strcmp(mstr, "98:EE:CA:15:57:48") == 0, "format upper MAC");
+    CHECK(strcmp(mstr, "AA:BB:CC:00:00:08") == 0, "format upper MAC");
     bcm_wl_format_mac(mac, mstr, 1);
-    CHECK(strcmp(mstr, "98:ee:ca:15:57:48") == 0, "format lower MAC");
-    CHECK(bcm_wl_parse_mac("98:ee:ca:15:57", mac) != 0, "reject short MAC");
-    CHECK(bcm_wl_parse_mac("98:ee:ca:15:57:48:00", mac) != 0, "reject long MAC");
-    CHECK(bcm_wl_parse_mac("zz:ee:ca:15:57:48", mac) != 0, "reject non-hex MAC");
+    CHECK(strcmp(mstr, "aa:bb:cc:00:00:08") == 0, "format lower MAC");
+    CHECK(bcm_wl_parse_mac("aa:bb:cc:00:00", mac) != 0, "reject short MAC");
+    CHECK(bcm_wl_parse_mac("aa:bb:cc:00:00:08:00", mac) != 0, "reject long MAC");
+    CHECK(bcm_wl_parse_mac("zz:bb:cc:00:00:08", mac) != 0, "reject non-hex MAC");
     CHECK(bcm_wl_parse_mac("+1:+2:+3:+4:+5:+6", mac) != 0, "reject signed MAC octets");
 }
 

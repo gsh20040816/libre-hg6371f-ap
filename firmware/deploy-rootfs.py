@@ -353,7 +353,7 @@ def main() -> int:
         cur_bs = parse_bootstate(out)
         if cur_bs.get("booted") != tgt_word:
             die(f"AP booted into {cur_bs.get('booted')} instead of {tgt_word} (rolled back); NOT committed")
-        if f"{tgt_ubiblock} on / " not in out:
+        if f"{tgt_ubiblock} on / " not in out and not ("/dev/root on / " in out and f"root={tgt_ubiblock}" in out):
             die(f"root mount mismatch (expected {tgt_ubiblock} on /); NOT committed:\n{out}")
         if f"img_index={tgt}" not in out:
             die(f"cmdline missing img_index={tgt}; NOT committed")

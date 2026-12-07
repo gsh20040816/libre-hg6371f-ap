@@ -25,6 +25,9 @@
     tabAbort: null,
     radarFormHydrated: false,
     radarCandSig: '',
+    radarDraftTargets: [],
+    radarSavedSig: '',
+    radarLastTargetMap: {},
     stamonFormHydrated: false,
     stamonCandSig: '',
     stamonDraftTargets: [],
@@ -381,6 +384,7 @@
       refreshRFHistory(signal);
     } else if (tab === 'radar') {
       refreshRadar(true, signal);
+      refreshSleep(signal);
       refreshStaMon(true, signal);
     } else if (tab === 'network') {
       refreshNetwork(signal);
@@ -1610,11 +1614,88 @@
     return cands.map(c => `${c.mac}|${c.iface}|${c.note || ''}|${c.rssi}`).join(';');
   }
 
+  function fmtWirelessIface(iface) {
+    switch (iface) {
+      case 'wl0': return '2.4G (wl0)';
+      case 'wl0.1': return '2.4G IoT (wl0.1)';
+      case 'wl1': return '5G (wl1)';
+      case 'wl1.1': return '5G 访客 (wl1.1)';
+      case 'auto':
+      case '':
+        return '自动跨接口';
+      default:
+        return iface;
+    }
+  }
+
+  function radarTargetsSig(list) {
+    return (list || []).map(t => `${(t.mac || '').toUpperCase()}|${t.label || ''}|${t.iface || 'auto'}`).join(';');
+  }
+
+  function updateRadarDirtyIndicator() {
+    const dirtyTag = $('#radarDirtyTag');
+    if (!dirtyTag) return;
+    dirtyTag.hidden = radarTargetsSig(state.radarDraftTargets) === state.radarSavedSig;
+  }
+
+  function renderRadarTargets() {
+    const tbody = $('#radarTargetRows');
+    if (!tbody) return;
+    updateRadarDirtyIndicator();
+    if (!state.radarDraftTargets.length) {
+      tbody.innerHTML = '<tr><td colspan="8" class="empty-cell">暂未添加 CSI 目标（可在下方选择任意接口的已连接设备，最多 8 台）</td></tr>';
+      return;
+    }
+    const savedSet = new Set(Object.keys(state.radarLastTargetMap));
+    const calActive = !!state.lastRadar?.calibrating;
+    tbody.innerHTML = state.radarDraftTargets.map((t, idx) => {
+      const mac = (t.mac || '').toUpperCase();
+      const st = state.radarLastTargetMap[mac] || null;
+      const isSaved = savedSet.has(mac);
+      const bssText = st?.bss
+        ? fmtWirelessIface(st.bss) + (t.iface && t.iface !== 'auto' && t.iface !== st.bss ? ` · 限 ${t.iface}` : '')
+        : fmtWirelessIface(t.iface || 'auto');
+      let stateTag = '<span class="status-tag">等待上线</span>';
+      if (!isSaved) {
+        stateTag = '<span class="status-tag warn">待保存</span>';
+      } else if (st?.state === 'motion') {
+        stateTag = '<span class="status-tag err">活动</span>';
+      } else if (st?.state === 'micro') {
+        stateTag = '<span class="status-tag warn">微动</span>';
+      } else if (st?.state === 'empty') {
+        stateTag = '<span class="status-tag ok">静止</span>';
+      } else if (st?.state === 'offline') {
+        stateTag = '<span class="status-tag">离线</span>';
+      }
+      const scoreText = (st && st.frames > 0 && st.armed) ? Number(st.score || 0).toFixed(2) : '—';
+      const rssiText = (st && st.frames > 0) ? `${st.rssi0} / ${st.rssi1} dBm` : '—';
+      const baseNote = !st ? '未生效' : (st.baseline_stale ? '底噪过期' : (st.calibrated ? '已标定' : '默认底噪'));
+      const frameText = st ? `${st.frames || 0} 帧 · ${baseNote}` : '—';
+      const calBtn = (isSaved && st?.online && st?.armed)
+        ? `<button type="button" class="btn-secondary btn-sm" data-radar-cal="${esc(mac)}"${calActive ? ' disabled' : ''}>标定</button>`
+        : '';
+      return `<tr>
+        <td data-label="设备名称"><strong>${esc(t.label || st?.label || mac)}</strong></td>
+        <td data-label="MAC 地址" class="mono">${esc(mac)}</td>
+        <td data-label="接口 (BSS)" class="mono">${esc(bssText)}</td>
+        <td data-label="状态">${stateTag}</td>
+        <td data-label="实时分数" class="mono">${scoreText}</td>
+        <td data-label="双天线 RSSI" class="mono">${rssiText}</td>
+        <td data-label="采样 / 底噪" class="mono">${esc(frameText)}</td>
+        <td data-label="操作"><div class="field-row">${calBtn}<button type="button" class="btn-danger btn-sm" data-radar-del="${idx}">移除</button></div></td>
+      </tr>`;
+    }).join('');
+  }
+
   async function refreshRadar(syncForm, signal) {
     try {
       const d = await api('/api/radar', { signal });
       state.lastRadar = d;
       const cfg = d.config || {};
+      const targets = Array.isArray(d.targets) ? d.targets : [];
+      state.radarLastTargetMap = {};
+      for (const t of targets) state.radarLastTargetMap[(t.mac || '').toUpperCase()] = t;
+
       const tag = $('#radarStateTag');
       if (!d.supported) {
         tag.className = 'status-tag err';
@@ -1642,15 +1723,19 @@
         tag.textContent = '无人静止';
       }
 
+      const activeN = Number(d.active_targets || 0);
+      const totalN = Number(d.total_targets ?? targets.length);
       $('#radarScore').textContent = cfg.enabled ? Number(d.score || 0).toFixed(2) : '—';
       $('#radarPhase').textContent = cfg.enabled ? `${Number(d.phase_mad || 0).toFixed(2)}°` : '—';
       $('#radarRssi').textContent = (cfg.enabled && d.frames > 0) ? `${d.rssi0} / ${d.rssi1} dBm` : '—';
-      $('#radarFrames').textContent = `${d.frames || 0} / NL ${d.netlink_proto > 0 ? d.netlink_proto : '—'}`;
+      $('#radarFrames').textContent = `${activeN} / ${totalN} 台 · ${d.frames || 0} 帧`;
       const staleNote = d.baseline_stale
-        ? `当前信道 (${d.chanspec}) 与上次标定 (${cfg.baseline?.chanspec || '未知'}) 不一致，建议空房重新标定`
+        ? `部分目标当前信道与上次标定不一致，建议空房重新标定`
         : '';
+      const fusionNames = { consensus: '双路共识防穿墙', weighted: '加权融合', max: '最大值灵敏' };
+      const fusionText = fusionNames[d.fusion_mode || cfg.fusion_mode] || '双路共识防穿墙';
       $('#radarCalNote').textContent = d.fault_message || d.cal_message || staleNote || (d.supported
-        ? `硬件就绪：wl0 → Netlink ${d.proto_wl0}，wl1 → Netlink ${d.proto_wl1}`
+        ? `双射频就绪：wl0/wl0.1 (NL ${d.proto_wl0}) + wl1/wl1.1 (NL ${d.proto_wl1}) · 融合策略：${fusionText}`
         : '当前 wl.ko 尚未应用 3 字节 Netlink 补丁，刷入新版 Alpine 镜像即可启用。');
 
       const cands = Array.isArray(d.candidates) ? d.candidates : [];
@@ -1661,30 +1746,33 @@
         const dl = $('#radarCandidates');
         if (dl) {
           dl.innerHTML = cands.map(c => {
-            const band = c.iface === 'wl1' ? '5G' : '2.4G';
             const namePart = c.note ? `${c.note} / ${c.mac}` : c.mac;
-            return `<option value="${esc(c.mac)}">${esc(namePart)} (${band} · ${c.rssi} dBm)</option>`;
+            return `<option value="${esc(c.mac)}">${esc(namePart)} (${fmtWirelessIface(c.iface)} · ${c.rssi} dBm)</option>`;
           }).join('');
         }
         if (pick) {
-          const curMac = ($('#radarTarget')?.value || cfg.target_mac || '').toUpperCase();
-          pick.innerHTML = '<option value="">选择当前已连接设备…</option>' + cands.map(c => {
-            const band = c.iface === 'wl1' ? '5G' : '2.4G';
+          const prev = pick.value;
+          pick.innerHTML = '<option value="">从当前已连接设备快捷填入…</option>' + cands.map(c => {
             const namePart = c.note ? `${c.note} / ${c.mac}` : c.mac;
-            const sel = c.mac.toUpperCase() === curMac ? ' selected' : '';
-            return `<option value="${esc(c.mac)}" data-iface="${esc(c.iface)}"${sel}>${esc(namePart)} (${band} · ${c.rssi} dBm)</option>`;
+            return `<option value="${esc(c.mac)}" data-iface="${esc(c.iface)}" data-note="${esc(c.note || '')}">${esc(namePart)} (${fmtWirelessIface(c.iface)} · ${c.rssi} dBm)</option>`;
           }).join('');
+          setSelectSafe(pick, prev);
         }
       }
 
       if (syncForm || !state.radarFormHydrated) {
         state.radarFormHydrated = true;
+        const cfgTargets = Array.isArray(cfg.targets) && cfg.targets.length
+          ? cfg.targets
+          : (cfg.target_mac ? [{ mac: cfg.target_mac, label: '', iface: cfg.iface || 'auto' }] : []);
+        state.radarDraftTargets = cfgTargets.map(t => ({
+          mac: (t.mac || '').toUpperCase(),
+          label: t.label || '',
+          iface: t.iface || 'auto',
+        }));
+        state.radarSavedSig = radarTargetsSig(state.radarDraftTargets);
         $('#radarEnabled').checked = !!cfg.enabled;
-        $('#radarIface').value = cfg.iface || 'wl0';
-        $('#radarTarget').value = cfg.target_mac || '';
-        if (pick && document.activeElement !== pick) {
-          setSelectSafe(pick, (cfg.target_mac || '').toUpperCase());
-        }
+        if ($('#radarFusion')) $('#radarFusion').value = cfg.fusion_mode || 'consensus';
         $('#radarInterval').value = cfg.interval_ms || 200;
         $('#radarMicro').value = cfg.micro_thresh || 3.5;
         $('#radarMotion').value = cfg.motion_thresh || 12;
@@ -1692,6 +1780,7 @@
         $('#radarHold').value = cfg.hold_sec || 30;
         $('#radarWebhook').value = cfg.webhook_url || '';
       }
+      renderRadarTargets();
 
       renderRadarSvg(d.live_points || [], cfg.micro_thresh || 3.5, cfg.motion_thresh || 12);
 
@@ -1699,8 +1788,13 @@
       $('#radarEventCount').textContent = `${evs.length} 条记录`;
       $('#radarEventRows').innerHTML = evs.length ? evs.map(ev => {
         const tm = new Date(ev.ts * 1000).toLocaleString('zh-CN', { hour12: false });
-        const cls = ev.to === 'occupied' ? 'err' : 'ok';
-        const lbl = ev.to === 'occupied' ? '无人 → 有人' : '有人 → 无人';
+        const cls = ev.to === 'occupied' ? 'err' : (ev.to === 'sleeping' ? 'warn' : 'ok');
+        let lbl = ev.to === 'occupied' ? '无人 → 有人' : '有人 → 无人';
+        if (ev.to === 'sleeping') {
+          lbl = '有人 → 入睡';
+        } else if (ev.from === 'sleeping') {
+          lbl = ev.to === 'occupied' ? '入睡 → 起床' : '入睡 → 离家';
+        }
         return `<tr>
           <td data-label="时间" class="mono">${esc(tm)}</td>
           <td data-label="状态变化"><span class="status-tag ${cls}">${lbl}</span></td>
@@ -1710,6 +1804,77 @@
       }).join('') : '<tr><td colspan="4" class="empty-cell">暂无状态切换记录</td></tr>';
     } catch (e) {
       if (!isSilentErr(e)) console.warn('radar refresh failed:', e);
+    }
+  }
+
+  function renderSleepSvg(stages) {
+    const svg = $('#sleepSvg');
+    if (!svg) return;
+    const rect = svg.getBoundingClientRect();
+    const W = Math.max(300, Math.round(rect.width || svg.parentElement?.clientWidth || 760));
+    const H = 68;
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+    if (!stages || !stages.length) {
+      svg.innerHTML = `<text x="${W / 2}" y="${H / 2 + 4}" text-anchor="middle" fill="#6b7280" font-size="12">暂无夜间睡眠分期数据</text>`;
+      return;
+    }
+    const t0 = stages[0].start_ts;
+    const t1 = stages[stages.length - 1].end_ts;
+    const span = Math.max(60, t1 - t0);
+    const padL = 6, padR = 6, barY = 10, barH = 30;
+    const barW = W - padL - padR;
+    const colors = { deep: '#4f46e5', light: '#0ea5e9', waso: '#f59e0b', awake: '#94a3b8', away: '#e2e8f0' };
+    const names = { deep: '深静卧', light: '浅睡微动', waso: '夜间觉醒', awake: '睡前/清醒', away: '离家' };
+    const fmtHM = ts => new Date(ts * 1000).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+
+    const rects = stages.map(seg => {
+      const x = padL + ((seg.start_ts - t0) / span) * barW;
+      const w = Math.max(1.2, ((seg.end_ts - seg.start_ts) / span) * barW);
+      const c = colors[seg.stage] || '#cbd5e1';
+      const title = `${names[seg.stage] || seg.stage} ${fmtHM(seg.start_ts)}–${fmtHM(seg.end_ts)} (${seg.min}m)`;
+      return `<rect x="${x.toFixed(1)}" y="${barY}" width="${w.toFixed(1)}" height="${barH}" fill="${c}"><title>${esc(title)}</title></rect>`;
+    }).join('');
+
+    const ticks = [0, 0.25, 0.5, 0.75, 1].map((frac, idx) => {
+      const x = padL + frac * barW;
+      const anchor = idx === 0 ? 'start' : (idx === 4 ? 'end' : 'middle');
+      return `<text x="${x.toFixed(1)}" y="${H - 8}" text-anchor="${anchor}" fill="#64748b" font-size="11" class="mono">${fmtHM(t0 + frac * span)}</text>`;
+    }).join('');
+
+    svg.innerHTML = `<rect x="${padL}" y="${barY}" width="${barW}" height="${barH}" rx="4" fill="#f1f5f9"/>${rects}${ticks}`;
+  }
+
+  async function refreshSleep(signal) {
+    try {
+      const d = await api('/api/radar/sleep', { signal });
+      const tag = $('#sleepStateTag');
+      if (d.available) {
+        tag.textContent = d.still_sleeping ? `${d.date} · 睡眠中` : `${d.date} · 已完成`;
+        tag.className = d.still_sleeping ? 'status-tag warn' : 'status-tag ok';
+        $('#sleepScore').textContent = `${d.score} / 100`;
+        $('#sleepSpan').textContent = `${d.onset} → ${d.wakeup}`;
+        const h = Math.floor((d.tst_min || 0) / 60);
+        const m = (d.tst_min || 0) % 60;
+        $('#sleepDuration').textContent = `${h}h${String(m).padStart(2, '0')}m · 深 ${Number(d.deep_pct || 0).toFixed(0)}%`;
+        $('#sleepTurns').textContent = `${d.turns || 0} 次 · 觉醒 ${d.waso_min || 0}m`;
+        const b = d.breakdown || {};
+        const wasoTxt = (d.waso_bouts && d.waso_bouts.length)
+          ? `；夜间觉醒：${d.waso_bouts.map(w => `${w.start}–${w.end}(${w.min}m)`).join('、')}`
+          : '';
+        $('#sleepNote').textContent = `评分构成：时长 ${b.duration}/35 · 连续/深静卧 ${b.continuity_deep}/35 · 安稳 ${b.restlessness}/20 · 作息 ${b.regularity}/10（效率 ${d.efficiency_pct}%，${d.turns_per_hr} 次/h）${wasoTxt}`;
+        renderSleepSvg(d.stages || []);
+      } else {
+        tag.textContent = '等待数据';
+        tag.className = 'status-tag';
+        $('#sleepScore').textContent = '—';
+        $('#sleepSpan').textContent = '—';
+        $('#sleepDuration').textContent = '—';
+        $('#sleepTurns').textContent = '—';
+        $('#sleepNote').textContent = d.reason || '累计夜间记录满 30 分钟后自动生成睡眠分期与评分。';
+        renderSleepSvg([]);
+      }
+    } catch (e) {
+      if (!isSilentErr(e)) console.warn('sleep refresh failed:', e);
     }
   }
 
@@ -1791,9 +1956,8 @@
         state.stamonCandSig = sig;
         const prev = pick.value;
         pick.innerHTML = '<option value="">从当前已连接设备快捷填入…</option>' + cands.map(c => {
-          const band = c.iface === 'wl1' ? '5G' : '2.4G';
           const namePart = c.note ? `${c.note} / ${c.mac}` : c.mac;
-          return `<option value="${esc(c.mac)}" data-note="${esc(c.note || '')}">${esc(namePart)} (${band} · ${c.rssi} dBm)</option>`;
+          return `<option value="${esc(c.mac)}" data-note="${esc(c.note || '')}">${esc(namePart)} (${fmtWirelessIface(c.iface)} · ${c.rssi} dBm)</option>`;
         }).join('');
         setSelectSafe(pick, prev);
       }
@@ -2469,29 +2633,84 @@
       const sel = e.currentTarget;
       const mac = sel.value;
       if (!mac) return;
-      $('#radarTarget').value = mac;
+      $('#radarAddMac').value = mac;
       const opt = sel.options[sel.selectedIndex];
-      const ifc = opt?.dataset?.iface;
-      if (ifc && (ifc === 'wl0' || ifc === 'wl1')) {
-        $('#radarIface').value = ifc;
+      const note = opt?.dataset?.note || '';
+      if (note && !$('#radarAddLabel').value.trim()) {
+        $('#radarAddLabel').value = note;
       }
     });
-    $('#radarTarget')?.addEventListener('input', e => {
-      const v = e.currentTarget.value.trim().toUpperCase();
-      const pick = $('#radarTargetPick');
-      if (pick) pick.value = [...pick.options].some(o => o.value === v) ? v : '';
+    const appendRadarDraftFromInputs = silent => {
+      const mac = ($('#radarAddMac')?.value || '').trim().toUpperCase();
+      const label = ($('#radarAddLabel')?.value || '').trim();
+      const iface = ($('#radarAddIface')?.value || 'auto').trim();
+      if (!mac) return false;
+      if (!/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(mac)) {
+        if (!silent) toast('请输入有效的 MAC 地址（格式 AA:BB:CC:DD:EE:FF）', true);
+        return false;
+      }
+      if (state.radarDraftTargets.some(t => t.mac === mac)) {
+        if (!silent) toast('该 MAC 已在 CSI 监测列表中', true);
+        return false;
+      }
+      if (state.radarDraftTargets.length >= 8) {
+        if (!silent) toast('最多同时监测 8 台 CSI 目标设备', true);
+        return false;
+      }
+      state.radarDraftTargets.push({ mac, label, iface });
+      $('#radarAddMac').value = '';
+      $('#radarAddLabel').value = '';
+      if ($('#radarAddIface')) $('#radarAddIface').value = 'auto';
+      if ($('#radarTargetPick')) $('#radarTargetPick').value = '';
+      renderRadarTargets();
+      return true;
+    };
+    $('#btnRadarAdd')?.addEventListener('click', () => {
+      if (appendRadarDraftFromInputs(false)) {
+        toast('已加入列表，请点击「保存雷达配置」立即下发到驱动');
+      }
+    });
+    $('#radarTargetRows')?.addEventListener('click', async e => {
+      const delBtn = e.target.closest('[data-radar-del]');
+      if (delBtn) {
+        const idx = Number(delBtn.dataset.radarDel);
+        if (idx >= 0 && idx < state.radarDraftTargets.length) {
+          state.radarDraftTargets.splice(idx, 1);
+          renderRadarTargets();
+          toast('已移出列表，请点击「保存雷达配置」生效');
+        }
+        return;
+      }
+      const calBtn = e.target.closest('[data-radar-cal]');
+      if (calBtn) {
+        const mac = calBtn.dataset.radarCal;
+        const ok = await uiConfirm(`确认对目标 ${mac} 执行 30 秒空房底噪标定？请确保房间内无人走动。`, {
+          title: '单目标空房底噪标定',
+          confirmText: '开始标定',
+        });
+        if (!ok) return;
+        await withBusy(calBtn, async () => {
+          try {
+            await api('/api/radar/calibrate', { method: 'POST', body: { duration_sec: 30, target_mac: mac } });
+            toast(`已开始对 ${mac} 进行 30 秒空房标定`);
+            refreshRadar(false);
+          } catch (err) {
+            if (!isSilentErr(err)) toast(err.message, true);
+          }
+        });
+      }
     });
     $('#btnRadarRefresh')?.addEventListener('click', () => refreshRadar(true));
     $('#btnRadarCal')?.addEventListener('click', async e => {
-      const ok = await uiConfirm('确认执行 30 秒空房底噪标定？请确保房间内无人走动。', {
-        title: 'CSI 空房底噪标定',
+      const ok = await uiConfirm('确认对全部在线 CSI 目标执行 30 秒空房底噪标定？请确保房间内无人走动。', {
+        title: 'CSI 全目标空房底噪标定',
         confirmText: '开始标定',
       });
       if (!ok) return;
       await withBusy(e.currentTarget, async () => {
         try {
           await api('/api/radar/calibrate', { method: 'POST', body: { duration_sec: 30 } });
-          toast('已开始 30 秒空房标定，完成后将自动更新阈值');
+          toast('已开始 30 秒空房标定，完成后将自动更新各目标底噪与阈值');
           refreshRadar(false);
         } catch (err) {
           if (!isSilentErr(err)) toast(err.message, true);
@@ -2502,14 +2721,23 @@
       e.preventDefault();
       const f = e.currentTarget;
       const btn = f.querySelector('button[type="submit"]');
+      // If the user filled a valid MAC into the quick-add box without clicking "添加目标", include it automatically.
+      const pendingMac = ($('#radarAddMac')?.value || '').trim();
+      if (pendingMac) {
+        if (!/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/i.test(pendingMac)) {
+          toast('待添加输入框中的 MAC 格式无效（应为 AA:BB:CC:DD:EE:FF）', true);
+          return;
+        }
+        appendRadarDraftFromInputs(true);
+      }
       await withBusy(btn, async () => {
         try {
           await api('/api/radar/config', {
             method: 'POST',
             body: {
               enabled: f.enabled.checked,
-              iface: f.iface.value,
-              target_mac: f.target_mac.value.trim().toUpperCase(),
+              fusion_mode: f.fusion_mode.value || 'consensus',
+              targets: state.radarDraftTargets,
               interval_ms: Number(f.interval_ms.value) || 200,
               micro_thresh: Number(f.micro_thresh.value) || 3.5,
               motion_thresh: Number(f.motion_thresh.value) || 12,
@@ -2518,6 +2746,8 @@
               webhook_url: f.webhook_url.value.trim(),
             },
           });
+          state.radarSavedSig = radarTargetsSig(state.radarDraftTargets);
+          updateRadarDirtyIndicator();
           toast('CSI 雷达配置已保存并生效');
           refreshRadar(true);
         } catch (err) {
@@ -2538,6 +2768,7 @@
       });
     });
 
+    $('#btnSleepRefresh')?.addEventListener('click', () => refreshSleep());
     $('#btnStamonRefresh')?.addEventListener('click', () => refreshStaMon(true));
     $('#stamonTargetPick')?.addEventListener('change', e => {
       const sel = e.currentTarget;

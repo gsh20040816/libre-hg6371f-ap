@@ -140,6 +140,7 @@ rf_pre() {
 		wl -i wl1 nmode 1 2>/dev/null || true
 		wl -i wl1 vhtmode 1 2>/dev/null || true
 		wl -i wl1 he "$WL1_HE" 2>/dev/null || true
+		wl -i wl1 twt "$WL1_TWT" 2>/dev/null || true
 		wl -i wl1 txbf 1 2>/dev/null || true
 		wl -i wl1 mu_features 1 2>/dev/null || true
 		wl -i wl1 wmf_bss_enable 1 2>/dev/null || true
@@ -167,7 +168,7 @@ rf_tune_one() {
 		wl -i wl1 txpwr_percent "$WL1_TXPWR_PCT" 2>/dev/null || true
 		wl -i wl1 assoc_rssi_th "$WL1_ASSOC_RSSI_TH" 2>/dev/null || true
 		wl -i wl1 wme_apsd "$WL1_APSD" 2>/dev/null || true
-		wl -i wl1 twt "$WL1_TWT" 2>/dev/null || true
+		wl -i wl1 scb_timeout 300 2>/dev/null || true
 		wl -i wl1 atf "$WL1_ATF" 2>/dev/null || true
 	fi
 }

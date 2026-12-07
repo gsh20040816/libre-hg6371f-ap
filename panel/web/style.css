@@ -316,7 +316,19 @@ button, input, select, textarea {
 .chart-svg--traffic { height: 170px; }
 .chart-svg--rf { height: 178px; }
 .chart-svg--radar { height: 160px; }
+.chart-svg--sleep { height: 68px; }
 .chart-svg--wt { height: 145px; }
+.sleep-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  display: inline-block;
+  flex: none;
+}
+.sleep-dot--deep { background: #4f46e5; }
+.sleep-dot--light { background: #0ea5e9; }
+.sleep-dot--waso { background: #f59e0b; }
+.sleep-dot--awake { background: #94a3b8; }
 
 /* Walk Test (Handheld Signal Mapping) */
 .wt-hero {

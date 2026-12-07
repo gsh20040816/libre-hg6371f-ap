@@ -767,17 +767,18 @@
         <div class="panel-head">
           <div class="head-stack">
             <h1>Wi-Fi CSI 存在感知雷达 (CSIMON 1.1.0)</h1>
-            <div class="meta-line" id="radarMeta">通过双天线子载波幅度 + 相位差 MAD 检测房间微动与有人活动（零摄像头 / 零写闪存）</div>
+            <div class="meta-line" id="radarMeta">跨全接口 (2.4G / 2.4G IoT / 5G / 5G 访客) 多设备同时 CSI 采样，支持双路共识防穿墙（零摄像头 / 零写闪存）</div>
           </div>
           <div class="head-actions">
+            <span class="status-tag warn" id="radarDirtyTag" hidden>有未保存变更</span>
             <span class="status-tag" id="radarStateTag">未启用</span>
-            <button type="button" class="btn-secondary btn-sm" id="btnRadarCal">30秒空房标定</button>
+            <button type="button" class="btn-secondary btn-sm" id="btnRadarCal">30秒全目标标定</button>
             <button type="button" class="btn-secondary btn-sm" id="btnRadarRefresh">刷新</button>
           </div>
         </div>
         <div class="metric-strip metric-strip--bordered">
           <div class="metric-cell">
-            <div class="metric-label">实时运动指数 (CSI)</div>
+            <div class="metric-label">融合运动指数 (CSI)</div>
             <div class="metric-val mono" id="radarScore">—</div>
           </div>
           <div class="metric-cell">
@@ -785,23 +786,42 @@
             <div class="metric-val mono" id="radarPhase">—</div>
           </div>
           <div class="metric-cell">
-            <div class="metric-label">目标双天线 RSSI</div>
+            <div class="metric-label">主目标双天线 RSSI</div>
             <div class="metric-val mono" id="radarRssi">—</div>
           </div>
           <div class="metric-cell">
-            <div class="metric-label">已采样 CSI 帧 / 协议</div>
+            <div class="metric-label">活跃目标 / 总 CSI 帧</div>
             <div class="metric-val mono" id="radarFrames">—</div>
           </div>
         </div>
         <div class="scope-canvas chart-wrap" data-chart="radar">
           <div class="rf-legend" id="radarLegend">
-            <span class="rf-legend-item"><span class="rf-dot rf-dot--accent" aria-hidden="true"></span>实时运动指数（近 2 分钟）</span>
+            <span class="rf-legend-item"><span class="rf-dot rf-dot--accent" aria-hidden="true"></span>融合运动指数（近 2 分钟）</span>
             <span class="rf-legend-item"><span class="rf-dot rf-dot--warn" aria-hidden="true"></span>微动阈值</span>
             <span class="rf-legend-item"><span class="rf-dot rf-dot--err" aria-hidden="true"></span>有人阈值</span>
           </div>
           <svg id="radarSvg" class="chart-svg chart-svg--radar" role="img" aria-label="CSI 实时运动波形"></svg>
           <div class="chart-tip mono" id="radarTip" hidden></div>
           <div class="meta-line chart-note" id="radarCalNote"></div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table mobile-cards">
+            <thead>
+              <tr>
+                <th>设备名称</th>
+                <th>MAC 地址</th>
+                <th>接口 (BSS)</th>
+                <th>状态</th>
+                <th>实时分数</th>
+                <th>双天线 RSSI</th>
+                <th>采样 / 底噪</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="radarTargetRows">
+              <tr><td colspan="8" class="empty-cell">暂未添加 CSI 目标（可在下方选择任意接口的已连接设备，最多 8 台）</td></tr>
+            </tbody>
+          </table>
         </div>
         <form id="formRadar" class="form-section">
           <div class="form-grid">
@@ -810,20 +830,30 @@
               <input type="checkbox" name="enabled" id="radarEnabled">
             </label>
             <label class="field">
-              <span class="field-label">监听射频</span>
-              <select name="iface" id="radarIface">
-                <option value="wl0">2.4 GHz (wl0 · Netlink 28)</option>
-                <option value="wl1">5 GHz (wl1 · Netlink 23)</option>
+              <span class="field-label">多设备融合策略</span>
+              <select name="fusion_mode" id="radarFusion">
+                <option value="consensus">双路共识（推荐 · 防隔壁穿墙）</option>
+                <option value="weighted">加权融合（0.65×主 + 0.35×次）</option>
+                <option value="max">最大值（单设备触发 · 最高灵敏度）</option>
               </select>
             </label>
             <div class="field field-full">
-              <label class="field-label" for="radarTarget">常驻目标终端（下拉选择当前已连接设备，或直接输入 MAC；建议对面墙固定供电设备）</label>
+              <label class="field-label" for="radarAddMac">添加监测目标（全接口 2.4G / 2.4G IoT / 5G / 5G 访客，最多 8 台；建议常驻固定供电设备）</label>
               <div class="field-row field-row--wrap">
-                <select id="radarTargetPick" class="flex-12 min-w-220" aria-label="从当前已连接设备中选择 CSI 目标">
-                  <option value="">选择当前已连接设备…</option>
+                <select id="radarTargetPick" class="flex-12 min-w-210" aria-label="从全接口已连接设备中快捷选择 CSI 目标">
+                  <option value="">从当前已连接设备快捷填入…</option>
                 </select>
-                <input type="text" name="target_mac" id="radarTarget" list="radarCandidates" placeholder="AA:BB:CC:DD:EE:FF" class="mono flex-10 min-w-190">
+                <input type="text" id="radarAddMac" list="radarCandidates" placeholder="AA:BB:CC:DD:EE:FF" class="mono flex-10 min-w-170" aria-label="CSI 目标 MAC 地址">
                 <datalist id="radarCandidates"></datalist>
+                <input type="text" id="radarAddLabel" placeholder="备注名称（可选）" class="flex-09 min-w-130" aria-label="CSI 目标备注名称">
+                <select id="radarAddIface" class="flex-09 min-w-130" aria-label="目标监听接口范围">
+                  <option value="auto">自动跨接口跟踪</option>
+                  <option value="wl0">2.4G 射频 (wl0/wl0.1)</option>
+                  <option value="wl0.1">仅 2.4G IoT (wl0.1)</option>
+                  <option value="wl1">5G 射频 (wl1/wl1.1)</option>
+                  <option value="wl1.1">仅 5G 访客 (wl1.1)</option>
+                </select>
+                <button type="button" class="btn-secondary btn-sm flex-none" id="btnRadarAdd">添加目标</button>
               </div>
             </div>
             <label class="field">
@@ -833,8 +863,8 @@
             <fieldset class="field field-group">
               <legend class="field-label">微动维持 / 有人触发阈值</legend>
               <div class="field-row">
-                <input type="number" name="micro_thresh" id="radarMicro" step="0.5" min="1" value="3.5" title="微动维持阈值（仅在已判定有人时续命）" aria-label="微动维持阈值">
-                <input type="number" name="motion_thresh" id="radarMotion" step="0.5" min="2" value="12" title="有人触发阈值（空房唤醒门槛）" aria-label="有人触发阈值">
+                <input type="number" name="micro_thresh" id="radarMicro" step="0.1" min="1" value="3.5" title="微动维持阈值（仅在已判定有人时续命）" aria-label="微动维持阈值">
+                <input type="number" name="motion_thresh" id="radarMotion" step="0.1" min="2" value="12" title="有人触发阈值（空房唤醒门槛）" aria-label="有人触发阈值">
               </div>
             </fieldset>
             <fieldset class="field field-group">
@@ -853,7 +883,7 @@
             </div>
           </div>
           <div class="form-foot">
-            <span class="hint">修改后立即生效并写入 config.json；建议用对面墙固定供电设备做靶标</span>
+            <span class="hint">添加/移除目标后请点击右侧「保存雷达配置」立即下发到驱动；2.4G 与 5G 双射频支持并发独立采集</span>
             <button type="submit" class="btn-primary">保存雷达配置</button>
           </div>
         </form>
@@ -876,6 +906,47 @@
               <tr><td colspan="4" class="empty-cell">暂无状态切换记录</td></tr>
             </tbody>
           </table>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <div class="head-stack">
+            <h2>夜间睡眠节律 (体动分析)</h2>
+            <div class="meta-line" id="sleepMeta">基于 21:00–次日 12:00 每分钟体动特征自动切分深静卧 / 浅睡微动 / 夜间觉醒（纯确定性算法 · 零写闪存）</div>
+          </div>
+          <div class="head-actions">
+            <span class="status-tag" id="sleepStateTag">等待数据</span>
+            <button type="button" class="btn-secondary btn-sm" id="btnSleepRefresh">刷新</button>
+          </div>
+        </div>
+        <div class="metric-strip metric-strip--bordered">
+          <div class="metric-cell">
+            <div class="metric-label">综合睡眠评分</div>
+            <div class="metric-val mono" id="sleepScore">—</div>
+          </div>
+          <div class="metric-cell">
+            <div class="metric-label">入睡 → 起床</div>
+            <div class="metric-val mono" id="sleepSpan">—</div>
+          </div>
+          <div class="metric-cell">
+            <div class="metric-label">有效睡眠 / 深静卧</div>
+            <div class="metric-val mono" id="sleepDuration">—</div>
+          </div>
+          <div class="metric-cell">
+            <div class="metric-label">翻身 / 夜间觉醒</div>
+            <div class="metric-val mono" id="sleepTurns">—</div>
+          </div>
+        </div>
+        <div class="scope-canvas chart-wrap">
+          <div class="rf-legend">
+            <span class="rf-legend-item"><span class="sleep-dot sleep-dot--deep" aria-hidden="true"></span>深静卧</span>
+            <span class="rf-legend-item"><span class="sleep-dot sleep-dot--light" aria-hidden="true"></span>浅睡微动</span>
+            <span class="rf-legend-item"><span class="sleep-dot sleep-dot--waso" aria-hidden="true"></span>夜间觉醒</span>
+            <span class="rf-legend-item"><span class="sleep-dot sleep-dot--awake" aria-hidden="true"></span>睡前/清醒</span>
+          </div>
+          <svg id="sleepSvg" class="chart-svg chart-svg--sleep" role="img" aria-label="夜间睡眠分期色带图"></svg>
+          <div class="meta-line chart-note" id="sleepNote">累计夜间记录满 30 分钟后自动生成睡眠分期与评分。</div>
         </div>
       </div>
 

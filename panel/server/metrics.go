@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 )
 
 func asFloat(v any) float64 {
@@ -101,11 +102,12 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if s.radar != nil {
-		rcfg := s.getConfig().Radar
+		rcfg := normalizeRadarConfig(s.getConfig().Radar)
 		en, occ := 0, 0
 		if rcfg.Enabled {
 			en = 1
 		}
+		now := time.Now()
 		s.radar.mu.Lock()
 		if s.radar.occupied {
 			occ = 1
@@ -115,11 +117,13 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 		phMAD := s.radar.phaseMAD
 		frames := s.radar.frames
 		r0, r1 := s.radar.rssi0, s.radar.rssi1
+		tList, activeTargets, _ := s.snapshotRadarTargetsLocked(rcfg, now)
 		s.radar.mu.Unlock()
 
 		fmt.Fprintf(&b, "# HELP hg6371f_csi_radar_enabled CSIMON presence radar enabled.\n# TYPE hg6371f_csi_radar_enabled gauge\nhg6371f_csi_radar_enabled %d\n", en)
 		fmt.Fprintf(&b, "# HELP hg6371f_csi_radar_occupied CSIMON room occupancy state (1=occupied, 0=empty).\n# TYPE hg6371f_csi_radar_occupied gauge\nhg6371f_csi_radar_occupied %d\n", occ)
-		fmt.Fprintf(&b, "# HELP hg6371f_csi_radar_score Current W=10 MAD motion score.\n# TYPE hg6371f_csi_radar_score gauge\nhg6371f_csi_radar_score %.2f\n", score)
+		fmt.Fprintf(&b, "# HELP hg6371f_csi_radar_score Current fused CSI motion score.\n# TYPE hg6371f_csi_radar_score gauge\nhg6371f_csi_radar_score %.2f\n", score)
+		fmt.Fprintf(&b, "# HELP hg6371f_csi_radar_active_targets Number of actively streaming CSI targets.\n# TYPE hg6371f_csi_radar_active_targets gauge\nhg6371f_csi_radar_active_targets %d\n", activeTargets)
 		fmt.Fprintf(&b, "# HELP hg6371f_csi_radar_phase_mad_deg Inter-antenna phase difference MAD in degrees.\n# TYPE hg6371f_csi_radar_phase_mad_deg gauge\nhg6371f_csi_radar_phase_mad_deg %.2f\n", phMAD)
 		fmt.Fprintf(&b, "# HELP hg6371f_csi_radar_amp_mad Normalized RX1 amplitude MAD.\n# TYPE hg6371f_csi_radar_amp_mad gauge\nhg6371f_csi_radar_amp_mad %.5f\n", ampMAD)
 		fmt.Fprintf(&b, "# HELP hg6371f_csi_radar_frames_total Total CSI frames received over Netlink.\n# TYPE hg6371f_csi_radar_frames_total counter\nhg6371f_csi_radar_frames_total %d\n", frames)
@@ -127,6 +131,12 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 			b.WriteString("# HELP hg6371f_csi_radar_rssi_dbm Target STA per-antenna RSSI in dBm.\n# TYPE hg6371f_csi_radar_rssi_dbm gauge\n")
 			fmt.Fprintf(&b, "hg6371f_csi_radar_rssi_dbm{chain=\"0\"} %d\n", r0)
 			fmt.Fprintf(&b, "hg6371f_csi_radar_rssi_dbm{chain=\"1\"} %d\n", r1)
+		}
+		if len(tList) > 0 {
+			b.WriteString("# HELP hg6371f_csi_radar_target_score Per-target CSI motion score.\n# TYPE hg6371f_csi_radar_target_score gauge\n")
+			for _, t := range tList {
+				fmt.Fprintf(&b, "hg6371f_csi_radar_target_score{mac=%q,label=%q,bss=%q} %.2f\n", t.MAC, t.Label, t.BSS, t.Score)
+			}
 		}
 	}
 

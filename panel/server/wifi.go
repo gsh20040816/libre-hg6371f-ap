@@ -519,6 +519,16 @@ func (s *Server) writeHostapdConf(iface string, primary map[string]string, rc Ra
 		isoVal = "1"
 	}
 
+	dtimVal := "1"
+	if iface == "wl1" {
+		dtimVal = "3"
+	}
+
+	keyMgmt := "WPA-PSK"
+	if rc.Roaming.Dot11r {
+		keyMgmt = "WPA-PSK FT-PSK"
+	}
+
 	var sb strings.Builder
 	fmt.Fprintf(&sb, `driver=nl80211
 interface=%s
@@ -529,7 +539,7 @@ ctrl_interface_group=0
 hw_mode=%s
 channel=%s
 beacon_int=100
-dtim_period=1
+dtim_period=%s
 wmm_enabled=1
 auth_algs=1
 ap_isolate=%s
@@ -537,11 +547,11 @@ ignore_broadcast_ssid=%s
 
 ssid=%s
 wpa=2
-wpa_key_mgmt=WPA-PSK
+wpa_key_mgmt=%s
 wpa_pairwise=CCMP
 ieee80211w=0
 wpa_passphrase=%s
-`, iface, hwMode, ch, isoVal, hiddenVal, ssid, pass)
+`, iface, hwMode, ch, dtimVal, isoVal, hiddenVal, ssid, keyMgmt, pass)
 
 	// 802.11k / 802.11v / 802.11r roaming options
 	if rc.Roaming.Dot11k {
@@ -555,8 +565,7 @@ wpa_passphrase=%s
 		if len(md) != 4 {
 			md = "6371"
 		}
-		sb.WriteString("wpa_key_mgmt=WPA-PSK FT-PSK\n")
-		fmt.Fprintf(&sb, "mobility_domain=%s\nft_over_ds=0\nft_psk_generate_local=1\n", md)
+		fmt.Fprintf(&sb, "mobility_domain=%s\nnas_identifier=hg6371f-%s\nft_over_ds=0\nft_psk_generate_local=1\n", md, iface)
 	}
 
 	// MAC ACL via hostapd accept/deny files
@@ -805,6 +814,18 @@ func (s *Server) saveGuestConfig(iface string, req GuestBSSConfig) error {
 func (s *Server) reloadRadioHostapd(iface string) error {
 	s.suspendRadar(iface)
 	defer s.resumeRadar(iface)
+	if iface == "wl1" {
+		wantTWT := 0
+		if s.getConfig().Radios["wl1"].TWT {
+			wantTWT = 1
+		}
+		_ = runCmd(15*time.Second, "rc-service", "hostapd.wl1", "stop")
+		_ = runCmd(5*time.Second, "wl", "-i", "wl1", "down")
+		_ = runCmd(5*time.Second, "wl", "-i", "wl1", "twt", strconv.Itoa(wantTWT))
+		_ = runCmd(5*time.Second, "wl", "-i", "wl1", "up")
+		_ = runCmd(15*time.Second, "rc-service", "hostapd.wl1", "start")
+		return nil
+	}
 	_ = runCmd(15*time.Second, "rc-service", "hostapd."+iface, "restart")
 	return nil
 }
@@ -1259,6 +1280,8 @@ func (s *Server) applyTune(req TuneApplyReq) error {
 
 	needWl0Reload := false
 	wl0Enabled := false
+	needWl1Reload := false
+	wl1Enabled := false
 	if err := s.updateRFConfig(func(c *PanelConfig) {
 		if req.Frameburst != nil {
 			c.Tune.Frameburst = *req.Frameburst
@@ -1270,11 +1293,13 @@ func (s *Server) applyTune(req TuneApplyReq) error {
 			c.Tune.PhyRxdesens = *req.PhyRxdesens
 		}
 		r1 := c.Radios["wl1"]
+		wl1Enabled = r1.Enabled
 		if req.Wl1TxPwrPct != nil {
 			r1.TxPwrPercent = *req.Wl1TxPwrPct
 		}
-		if req.Wl1TWT != nil {
+		if req.Wl1TWT != nil && r1.TWT != (*req.Wl1TWT == 1) {
 			r1.TWT = *req.Wl1TWT == 1
+			needWl1Reload = true
 		}
 		if req.Wl1ATF != nil {
 			r1.ATF = *req.Wl1ATF == 1
@@ -1303,6 +1328,9 @@ func (s *Server) applyTune(req TuneApplyReq) error {
 	}
 	if needWl0Reload && wl0Enabled {
 		_ = s.reloadRadioHostapd("wl0")
+	}
+	if needWl1Reload && wl1Enabled {
+		_ = s.reloadRadioHostapd("wl1")
 	}
 	s.applyBaselineTune()
 	return nil

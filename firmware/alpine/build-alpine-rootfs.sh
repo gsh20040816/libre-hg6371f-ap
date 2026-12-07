@@ -34,8 +34,8 @@ if e_machine != 40:
     sys.exit(f"wrong bcmctl architecture e_machine={e_machine} (expected 40=EM_ARM): {p}")
 PY
 
-ALPINE_VER="3.21"
-ALPINE_MINI="3.21.10"
+ALPINE_VER="3.22"
+ALPINE_MINI="3.22.8"
 MIRROR="${ALPINE_MIRROR:-https://mirrors.tuna.tsinghua.edu.cn/alpine}"
 MINIROOTFS_URL="${MIRROR}/v${ALPINE_VER}/releases/armv7/alpine-minirootfs-${ALPINE_MINI}-armv7.tar.gz"
 APK_STATIC_PKG="apk-tools-static-2.14.13-r0.apk"

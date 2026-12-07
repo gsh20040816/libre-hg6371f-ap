@@ -411,7 +411,7 @@ func (s *Server) flashOTA(r io.Reader) (map[string]any, error) {
 		return nil, fmt.Errorf("镜像超过分区上限 (%d > %d 字节)", n, maxRootfsBytes)
 	}
 
-	// Verify SquashFS superblock: magic "hsqs" (LE) and compression ID == 4 (XZ)
+	// Verify SquashFS superblock: magic "hsqs" (LE), block_size == 131072, and compression ID == 4 (XZ)
 	hdr := make([]byte, 24)
 	hf, err := os.Open(tmpPath)
 	if err != nil {
@@ -421,6 +421,10 @@ func (s *Server) flashOTA(r io.Reader) (map[string]any, error) {
 	_ = hf.Close()
 	if err != nil || string(hdr[0:4]) != "hsqs" {
 		return nil, errors.New("魔数校验失败：文件不是 SquashFS 镜像")
+	}
+	blockSize := binary.LittleEndian.Uint32(hdr[12:16])
+	if blockSize != 131072 {
+		return nil, fmt.Errorf("块大小不兼容（block_size=%d，要求 131072 / 128 KiB）", blockSize)
 	}
 	compID := binary.LittleEndian.Uint16(hdr[20:22])
 	if compID != 4 {

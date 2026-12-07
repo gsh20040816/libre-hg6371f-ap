@@ -1059,6 +1059,8 @@ func main() {
 	mux.HandleFunc("/api/radar/config", srv.authWrap(srv.handleRadarConfig))
 	mux.HandleFunc("/api/radar/calibrate", srv.authWrap(srv.handleRadarCalibrate))
 	mux.HandleFunc("/api/radar/test-webhook", srv.authWrap(srv.handleRadarTestWebhook))
+	mux.HandleFunc("/api/radar/raw", srv.authWrap(srv.handleRadarRaw))
+	mux.HandleFunc("/api/radar/sleep", srv.authWrap(srv.handleRadarSleep))
 	mux.HandleFunc("/api/stamon", srv.authWrap(srv.handleStaMon))
 	mux.HandleFunc("/api/stamon/config", srv.authWrap(srv.handleStaMonConfig))
 	mux.HandleFunc("/api/stamon/test-webhook", srv.authWrap(srv.handleStaMonTestWebhook))
