@@ -152,6 +152,9 @@ with open(p, "r+b") as f:
 PY
 cp "$KMOD_SRC/kernel/drivers/base/firmware_loader/firmware_class.ko" "$KMOD_DST/kernel/drivers/base/firmware_loader/"
 cp "$KMOD_SRC/kernel/net/wireless/cfg80211.ko" "$KMOD_DST/kernel/net/wireless/"
+if command -v depmod >/dev/null 2>&1; then
+  depmod -b "$ROOT" 4.19.235 2>/dev/null || true
+fi
 chown -R 0:0 "$KMOD_DST"
 
 # Pure open-source static musl userland tools (multi-call bcmctl; zero /opt/bcm, zero glibc)
@@ -189,6 +192,20 @@ chmod 755 \
   "$ROOT/etc/init.d/bcm-hw" \
   "$ROOT/etc/init.d/ap-panel" \
   "$ROOT/etc/network/if-pre-up.d/z-brmac"
+
+# Guard against Windows/WSL CRLF checkout corrupting shebangs (#!/bin/sh\r -> "not found")
+for s in \
+  "$ROOT/usr/local/sbin/bcm-early-mount" \
+  "$ROOT/usr/local/sbin/bcm-rf" \
+  "$ROOT/usr/local/sbin/ap-rollback-guard" \
+  "$ROOT/usr/local/sbin/ap-led" \
+  "$ROOT/etc/init.d/ap-led" \
+  "$ROOT/etc/init.d/bcm-hw" \
+  "$ROOT/etc/init.d/ap-panel" \
+  "$ROOT/etc/network/if-pre-up.d/z-brmac" \
+  "$ROOT"/etc/conf.d/*; do
+  [ -f "$s" ] && sed -i 's/\r$//' "$s"
+done
 
 # Standard OpenRC multi-instance hostapd symlinks
 ln -sf hostapd "$ROOT/etc/init.d/hostapd.wl0"

@@ -1,0 +1,14 @@
+# Force LF line endings so Windows/WSL clones never corrupt Linux scripts (CRLF shebang -> "not found")
+* text=auto eol=lf
+*.sh text eol=lf
+*.py text eol=lf
+*.go text eol=lf
+*.c text eol=lf
+*.h text eol=lf
+*.md text eol=lf
+Makefile text eol=lf
+firmware/alpine/rootfs/** text eol=lf
+*.png binary
+*.jpg binary
+*.sqfs binary
+*.bin binary
