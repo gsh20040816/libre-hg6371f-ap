@@ -466,14 +466,18 @@ func (s *Server) handleWifiGuest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Iface string         `json:"iface"`
-		Guest GuestBSSConfig `json:"guest"`
+		Iface string          `json:"iface"`
+		Guest *GuestBSSConfig `json:"guest"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&req); err != nil {
 		writeErr(w, r, http.StatusBadRequest, "请求格式错误")
 		return
 	}
-	if err := s.saveGuestConfig(req.Iface, req.Guest); err != nil {
+	if req.Guest == nil {
+		writeErr(w, r, http.StatusBadRequest, "请求体缺少 guest 字段")
+		return
+	}
+	if err := s.saveGuestConfig(req.Iface, *req.Guest); err != nil {
 		writeErr(w, r, http.StatusBadRequest, err.Error())
 		return
 	}

@@ -773,8 +773,12 @@ func (s *Server) saveGuestConfig(iface string, req GuestBSSConfig) error {
 		return errors.New("接口必须是 wl0 或 wl1")
 	}
 	req.SSID = strings.TrimSpace(req.SSID)
+	prevGuest := s.getConfig().Radios[iface].Guest
+	if !req.Enabled && req.SSID == "" {
+		req.SSID = prevGuest.SSID
+	}
 	if req.Passphrase == "" {
-		req.Passphrase = s.getConfig().Radios[iface].Guest.Passphrase
+		req.Passphrase = prevGuest.Passphrase
 	}
 	if req.Enabled {
 		if len(req.SSID) == 0 || len(req.SSID) > 32 || strings.ContainsAny(req.SSID, "\r\n") {
