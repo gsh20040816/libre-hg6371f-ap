@@ -207,6 +207,37 @@ for s in \
   [ -f "$s" ] && sed -i 's/\r$//' "$s"
 done
 
+# Optional debug build flags (both OFF by default for production security):
+#   FALLBACK_IP=1 | 169.254.63.2/16   Add secondary link-local IPv4 on br0 (for direct-PC / no-DHCP debug)
+#   ROOT_PASSWORD='...'               Set root password hash in /etc/shadow (enables UART serial login)
+#   SSH_PASSWORD_AUTH=1               Also allow SSH password login (requires ROOT_PASSWORD)
+if [ -n "${FALLBACK_IP:-}" ]; then
+  FB_CIDR="$FALLBACK_IP"
+  [ "$FB_CIDR" = "1" ] && FB_CIDR="169.254.63.2/16"
+  printf '\tpost-up ip addr add %s dev br0 2>/dev/null || true\n' "$FB_CIDR" >> "$ROOT/etc/network/interfaces"
+  echo "  enabled fallback link-local IP on br0: $FB_CIDR"
+fi
+
+if [ -n "${ROOT_PASSWORD:-}" ]; then
+  if command -v openssl >/dev/null 2>&1; then
+    HASH=$(printf '%s' "$ROOT_PASSWORD" | openssl passwd -6 -stdin)
+  elif command -v mkpasswd >/dev/null 2>&1; then
+    HASH=$(printf '%s' "$ROOT_PASSWORD" | mkpasswd -m sha-512 -s)
+  else
+    echo "ERROR: ROOT_PASSWORD requires openssl or mkpasswd on build host" >&2
+    exit 1
+  fi
+  awk -F: -v OFS=: -v h="$HASH" '$1=="root"{$2=h}1' "$ROOT/etc/shadow" > "$ROOT/etc/shadow.tmp"
+  mv "$ROOT/etc/shadow.tmp" "$ROOT/etc/shadow"
+  chmod 640 "$ROOT/etc/shadow"
+  echo "  enabled root console password login (UART/local)"
+  if [ "${SSH_PASSWORD_AUTH:-0}" = "1" ]; then
+    sed -i 's/^PermitRootLogin .*/PermitRootLogin yes/' "$ROOT/etc/ssh/sshd_config"
+    sed -i 's/^PasswordAuthentication .*/PasswordAuthentication yes/' "$ROOT/etc/ssh/sshd_config"
+    echo "  enabled SSH password authentication (SSH_PASSWORD_AUTH=1)"
+  fi
+fi
+
 # Standard OpenRC multi-instance hostapd symlinks
 ln -sf hostapd "$ROOT/etc/init.d/hostapd.wl0"
 ln -sf hostapd "$ROOT/etc/init.d/hostapd.wl1"
