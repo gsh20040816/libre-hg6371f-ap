@@ -162,6 +162,11 @@ rf_tune_one() {
 		wl -i wl0 wme_apsd "$WL0_APSD" 2>/dev/null || true
 	elif [ "$iface" = "wl1" ]; then
 		wl -i wl1 frameburst "$TUNE_FRAMEBURST" 2>/dev/null || true
+		# Work around BCM6756 wl 17.10 RX aggregation collapse when a Wi-Fi 6 client
+		# nests A-MSDU inside A-MPDU: declining nested A-MSDU in the ADDBA response
+		# makes clients fall back to plain A-MPDU (measured UL ~430 -> 630-730 Mbps
+		# on a 2x2 160 MHz phone, DL unchanged).
+		wl -i wl1 iovar rx_amsdu_in_ampdu setint 0 2>/dev/null || true
 		wl -i wl1 ampdu_rts "$TUNE_AMPDU_RTS" 2>/dev/null || true
 		wl -i wl1 phy_rxdesens "$TUNE_PHY_RXDESENS" 2>/dev/null || true
 		wl -i wl1 wme_ac ap be aifsn 2 ecwmin 3 ecwmax 5 txop 47 2>/dev/null || true
